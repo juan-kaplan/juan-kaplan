@@ -1,10 +1,15 @@
 """A quadruped maps a room with LiDAR, the walls spell a name, then three drones fly over it.
 
-Usage: python3 make_map.py   (standard library only; writes map.svg next to this file)
+The scene is rendered to an animated image, so every visitor sees the robot, its rays and the map
+in step, however slow their browser is.
+
+Usage: python3 make_map.py   (needs Pillow; writes map.webp and map.png next to this file)
 """
 import math
 import random
 from pathlib import Path
+
+from PIL import Image, ImageDraw
 
 FONT = {  # 5 x 7
     "J": "..### ...#. ...#. ...#. ...#. #..#. .##..",
@@ -48,17 +53,13 @@ def P(x, y, z=0.0):
     return (CW / 2 + ((x - W / 2) - (y - H / 2) * SHEAR) * S * k, TOP + y * SY - z * SZ)
 
 
-def path(points, close=False):
-    return "M" + "L".join(f"{a:.1f} {b:.1f}" for a, b in (P(*p) for p in points)) + ("z" if close else "")
+def path(points):
+    return [P(*p) for p in points]
 
 
 # ---- timeline (seconds) ----
 TOTAL, DRIVE, FLY0, FLY1, END = 26.0, 14.0, 14.3, 22.0, 25.0
-FPS, GAIT_HZ, DOG = 24, 2.8, 1.35
-
-
-def pct(sec):
-    return 100 * sec / TOTAL
+FPS, GAIT_HZ, DOG = 20, 2.8, 1.35
 
 
 def route(n):
@@ -93,7 +94,7 @@ def cast(p, ang, reach=24.0):
 FRAMES = int(DRIVE * FPS) + 1
 poses = route(FRAMES)
 BUCKETS = 96
-seen_free, seen_wall, fans = {}, {}, []
+seen_free, seen_wall = {}, {}
 for f, p in enumerate(poses):
     b = min(BUCKETS - 1, f * BUCKETS // FRAMES)
     for k in range(240):
@@ -102,8 +103,6 @@ for f, p in enumerate(poses):
             seen_free.setdefault(c, b)
         if hit:
             seen_wall.setdefault(hit, b)
-    if f % 3 == 0:
-        fans.append((p, [cast(p, math.radians(k + f * 1.7))[2] for k in range(0, 360, 9)]))
 
 
 # ---- the robot dog: trot gait, two-link legs solved analytically ----
@@ -144,12 +143,12 @@ def dog(i):
         high = [(a, b, z1) for a, b, _ in low]
         sides = [[low[j], low[(j + 1) % 4], high[(j + 1) % 4], high[j]] for j in range(4)]
         sides.sort(key=lambda q: sum(p[1] for p in q))
-        return "".join(path(q, True) for q in sides[2:]), path(high, True)
+        return [path(q) for q in sides[2:]], path(high)
 
     body_side, body_top = box(-3.8, 3.8, 1.5, 3.9, 5.6)
     head_side, head_top = box(3.8, 5.8, 1.1, 4.7, 6.4)
     eye = path([world(5.9, -.6, 5.6), world(5.9, .6, 5.6)])
-    return ["".join(far), body_side + head_side, body_top + head_top, "".join(near), eye]
+    return far, body_side + head_side, [body_top, head_top], near, eye
 
 
 # ---- drones: triangle, single file through the hoop, triangle again ----
@@ -176,97 +175,144 @@ def hoop(front):
     return path([(gate_x, GATE_Y + GATE_R * math.sin(a0 + (a1 - a0) * t / 30), GATE_Z + GATE_R * math.cos(a0 + (a1 - a0) * t / 30)) for t in range(31)])
 
 
-# ---- SVG ----
-def floor_path(cs):
-    cs, out, i = sorted(cs, key=lambda c: (c[1], c[0])), [], 0
-    while i < len(cs):
-        j = i
-        while j + 1 < len(cs) and cs[j + 1] == (cs[j][0] + 1, cs[j][1]):
-            j += 1
-        (x, y), x2 = cs[i], cs[j][0] + 1
-        out.append(path([(x, y), (x2, y), (x2, y + 1.04), (x, y + 1.04)], True))
-        i = j + 1
-    return "".join(out)
-
-
+# ---- drawing: everything is painted at twice the size, then scaled down ----
+K = 2
+BG, FLOOR = (13, 17, 23), (23, 33, 50)
 HEIGHTS = ((0.0, "#1c3f78", 2.0), (1.1, "#2168b0", 2.0), (2.2, "#1fa3c4", 2.2), (3.3, "#5fd6b0", 2.5), (4.4, "#fbf7b5", 4.2))
+
+
+def up(points):
+    return [(a * K, b * K) for a, b in points]
+
+
+def line(d, points, colour, width, closed=False):
+    pts = up(points)
+    d.line(pts + pts[:1] if closed else pts, fill=colour, width=round(width * K), joint="curve")
+
+
+def dot(d, point, colour, size):
+    (a, b), r = up([point])[0], size * K / 2
+    d.ellipse((a - r, b - r, a + r, b + r), fill=colour)
+
+
+def clear():
+    return Image.new("RGBA", (CW * K, CH * K), (0, 0, 0, 0))
+
+
+# Layers that only ever grow: the floor with the trail, and one point-cloud layer per height,
+# so that high points always sit on top of low ones.
+ground = Image.new("RGBA", (CW * K, CH * K), BG + (255,))
+layers = [clear() for _ in HEIGHTS]
 rng = random.Random(7)
-css = [f".a{{animation:{TOTAL}s linear infinite}}"]
-out = [f'<rect width="{CW}" height="{CH}" rx="8" fill="#0d1117"/>']
-floors, clouds = [], []
-for b in range(BUCKETS):
-    t = pct(DRIVE * b / BUCKETS)
-    css.append(f"@keyframes c{b}{{0%,{t:.2f}%{{opacity:0}}{t + .7:.2f}%,{pct(END):.2f}%{{opacity:1}}100%{{opacity:0}}}}")
-    fl = [c for c, v in seen_free.items() if v == b]
-    floors.append(f'<path class="a" style="animation-name:c{b}" fill="#172132" d="{floor_path(fl)}"/>')
-    wl = sorted((c for c, v in seen_wall.items() if v == b), key=lambda c: c[1])
-    if wl:
-        layers = []
-        for z, colour, size in HEIGHTS:
-            cells = wl if z < 1 else [(i, j) for i, j in wl if 0 < i < W - 1 and 0 < j < H - 1]
-            dots = "".join("M{:.1f} {:.1f}h0".format(*P(i + .5 + rng.uniform(-.1, .1), j + .5 + rng.uniform(-.1, .1), z)) for i, j in cells)
-            layers.append(f'<path stroke="{colour}" stroke-width="{size}" d="{dots}"/>')
-        clouds.append((z, b, layers))
-# draw layer by layer so that high points always sit on top of low ones
-cloud = "".join(f'<g class="a" style="animation-name:c{b}">{layers[n]}</g>' for n in range(len(HEIGHTS)) for _, b, layers in clouds)
-out += floors
-
-trail = [P(p[0], p[1]) for p in poses]
-length = sum(math.dist(a, b) for a, b in zip(trail, trail[1:]))
-css.append(f"@keyframes trail{{0%{{stroke-dashoffset:{length:.0f};opacity:1}}{pct(DRIVE):.2f}%,{pct(END):.2f}%{{stroke-dashoffset:0;opacity:1}}100%{{stroke-dashoffset:0;opacity:0}}}}")
-out.append(f'<path class="a" style="animation-name:trail" fill="none" stroke="#4493f8" stroke-width="1.5" opacity=".7" stroke-dasharray="{length:.0f}" d="{path([(a, b, 0) for a, b in poses])}"/>')
-
-slot = DRIVE / len(fans)
-css.append(f"@keyframes fan{{0%{{opacity:1}}{pct(slot):.3f}%,100%{{opacity:0}}}}")
-out.append('<g class="m">')
-for i, (p, ends) in enumerate(fans):
-    a, b = P(p[0], p[1], 6.4 * DOG)
-    rays = "".join("M{:.0f} {:.0f}L{:.0f} {:.0f}".format(a, b, *P(e[0], e[1], 2)) for e in ends)
-    out.append(f'<path class="a" opacity="0" style="animation-name:fan;animation-delay:{i * slot:.3f}s" stroke="#ff7b72" stroke-width="1" stroke-opacity=".5" d="{rays}"/>')
-    hits = "".join("M{:.0f} {:.0f}h0".format(*P(e[0], e[1], 2)) for e in ends if (int(e[0]), int(e[1])) in walls)
-    out.append(f'<path class="a" opacity="0" style="animation-name:fan;animation-delay:{i * slot:.3f}s" stroke="#ff7b72" stroke-width="4" d="{hits}"/>')
-out.append("</g>")
-out.append(cloud)
 
 
-def anim(tag, attr, values, times, extra=""):
-    return (f'<{tag} attributeName="{attr}" {extra} dur="{TOTAL}s" repeatCount="indefinite" calcMode="discrete" '
-            f'values="{";".join(values)}" keyTimes="{";".join(f"{t:.4f}" for t in times)}"/>')
+def reveal(bucket):
+    d = ImageDraw.Draw(ground)
+    for c, b in seen_free.items():
+        if b == bucket:
+            x, y = c
+            d.polygon(up(path([(x, y), (x + 1, y), (x + 1, y + 1.04), (x, y + 1.04)])), fill=FLOOR)
+    new = sorted((c for c, b in seen_wall.items() if b == bucket), key=lambda c: (c[1], c[0]))
+    for (z, colour, size), layer in zip(HEIGHTS, layers):
+        d = ImageDraw.Draw(layer)
+        for i, j in new:
+            if z < 1 or (0 < i < W - 1 and 0 < j < H - 1):  # keep the room boundary low
+                dot(d, P(i + .5 + rng.uniform(-.1, .1), j + .5 + rng.uniform(-.1, .1), z), colour, size)
 
 
-# robot dog
-frames = [dog(i) for i in range(FRAMES)]
-times = [i / FPS / TOTAL for i in range(FRAMES)]
-styles = ('fill="none" stroke="#7d8da6" stroke-width="2.6"', 'fill="#8b9bb4" stroke="#0d1117" stroke-width=".6"',
-          'fill="#e6edf3" stroke="#0d1117" stroke-width=".6"', 'fill="none" stroke="#e6edf3" stroke-width="2.8"',
-          'fill="none" stroke="#4493f8" stroke-width="2.4"')
-css.append(f"@keyframes show{{0%,{pct(END):.2f}%{{opacity:1}}100%{{opacity:0}}}}")
-out.append('<g class="m a" style="animation-name:show">')
-for n, style in enumerate(styles):
-    out.append(f'<path {style} d="{frames[-1][n]}">{anim("animate", "d", [f[n] for f in frames], times)}</path>')
-out.append("</g>")
+def draw_dog(d, i):
+    far, sides, tops, near, eye = dog(i)
+    for leg in far:
+        line(d, leg, "#7d8da6", 2.6)
+    for quad in sides:
+        d.polygon(up(quad), fill="#8b9bb4", outline=BG)
+    for quad in tops:
+        d.polygon(up(quad), fill="#e6edf3", outline=BG)
+    for leg in near:
+        line(d, leg, "#e6edf3", 2.8)
+    line(d, eye, "#4493f8", 2.4)
 
-# hoop (back half), drones, hoop (front half)
-post = path([(gate_x, GATE_Y, 0), (gate_x, GATE_Y, GATE_Z - GATE_R)])
-css.append(f"@keyframes gate{{0%,{pct(FLY0 - 1):.2f}%{{opacity:0}}{pct(FLY0):.2f}%,{pct(END):.2f}%{{opacity:1}}100%{{opacity:0}}}}")
-gate = lambda d: f'<g class="m a" style="animation-name:gate"><path fill="none" stroke="#ffa657" stroke-width="9" stroke-opacity=".2" d="{d}"/><path fill="none" stroke="#ffa657" stroke-width="3.5" d="{d}"/></g>'
-out.append(gate(hoop(False) + post))
-n = int((FLY1 - FLY0) * FPS)
-ftimes = [0.0] + [(FLY0 + (FLY1 - FLY0) * i / n) / TOTAL for i in range(n + 1)]
-css.append(f"@keyframes fly{{0%,{pct(FLY0 - .4):.2f}%{{opacity:0}}{pct(FLY0):.2f}%,{pct(END):.2f}%{{opacity:1}}100%{{opacity:0}}}}")
-ring = lambda cx, cy, r: f"M{cx - r} {cy}a{r} {r * .45} 0 1 0 {2 * r} 0a{r} {r * .45} 0 1 0 -{2 * r} 0"
-craft = ('<path stroke="#e6edf3" stroke-width="1.8" d="M-11 -5L11 5M-11 5L11 -5"/>'
-         + f'<path fill="none" stroke="#ffa657" stroke-width="1.5" d="{ring(-11, -5, 6)}{ring(11, -5, 6)}{ring(-11, 5, 6)}{ring(11, 5, 6)}"/>'
-         + '<circle r="3" fill="#e6edf3"/>')
-for k in (0, 2, 1):
-    ps = [drone_pos(k, 0)] + [drone_pos(k, i / n) for i in range(n + 1)]
-    for inner, pts, extra in (('<ellipse rx="10" ry="4" fill="#000" opacity=".55"/>', [(a, b, 0) for a, b, _ in ps], ""), (craft, ps, "")):
-        vals = ["{:.1f} {:.1f}".format(*P(*p)) for p in pts]
-        out.append(f'<g class="m a" style="animation-name:fly"><g transform="translate({vals[-1]})">{anim("animateTransform", "transform", vals, ftimes, "type=" + chr(34) + "translate" + chr(34))}<g transform="scale(1.4)">{inner}</g></g></g>')
-out.append(gate(hoop(True)))
 
-css.append("@media (prefers-reduced-motion:reduce){.a{animation:none!important}.m{display:none}}")
-svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {CW} {CH}" width="{CW}" height="{CH}" role="img" aria-label="{NAME.title()}">'
-       f"<title>{NAME.title()}</title><style>{''.join(css)}</style><g stroke-linecap=\"round\" stroke-linejoin=\"round\">{''.join(out)}</g></svg>")
-(Path(__file__).parent / "map.svg").write_text(svg)
-print(f"{CW}x{CH}px, {len(svg) // 1024} KB")
+def draw_drone(d, at):
+    a, b = P(*at)
+    arm, r = (15.4, 7), 8.4
+    for sx in (-1, 1):
+        line(d, [(a - sx * arm[0], b - arm[1]), (a + sx * arm[0], b + arm[1])], "#e6edf3", 2.4)
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            cx, cy = a + sx * arm[0], b + sy * arm[1]
+            d.ellipse([v * K for v in (cx - r, cy - r * .45, cx + r, cy + r * .45)], outline="#ffa657", width=4)
+    dot(d, (a, b), "#e6edf3", 8.4)
+
+
+def draw_hoop(d, front):
+    if not front:
+        line(d, path([(gate_x, GATE_Y, 0), (gate_x, GATE_Y, GATE_Z - GATE_R)]), "#ffa657", 3.5)
+    line(d, hoop(front), "#ffa657", 3.5)
+
+
+def frame(t, trail):
+    i = min(FRAMES - 1, round(t * FPS))
+    img = ground.copy()
+    d = ImageDraw.Draw(img)
+    if len(trail) > 1:
+        line(d, trail, "#2f66ad", 1.5)
+    if t <= DRIVE:  # rays leave from where the robot is in this very frame
+        p = poses[i]
+        ends = [cast(p, math.radians(k + i * 1.7))[2] for k in range(0, 360, 9)]
+        beams = clear()
+        b = ImageDraw.Draw(beams)
+        origin = P(p[0], p[1], 6.4 * DOG)
+        for e in ends:
+            line(b, [origin, P(e[0], e[1], 2)], (255, 123, 114, 120), 1)
+        for e in ends:
+            if (int(e[0]), int(e[1])) in walls:
+                dot(b, P(e[0], e[1], 2), (255, 123, 114, 255), 4)
+        img.alpha_composite(beams)
+    for layer in layers:
+        img.alpha_composite(layer)
+    d = ImageDraw.Draw(img)
+    draw_dog(d, i)
+    if t >= FLY0 - 1:
+        draw_hoop(d, False)
+    if t >= FLY0:
+        u = min(1.0, (t - FLY0) / (FLY1 - FLY0))
+        where = [drone_pos(k, u) for k in (0, 2, 1)]
+        shade = clear()
+        s = ImageDraw.Draw(shade)
+        for x, y, _ in where:
+            a, b = P(x, y)
+            s.ellipse([v * K for v in (a - 14, b - 5.6, a + 14, b + 5.6)], fill=(0, 0, 0, 140))
+        img.alpha_composite(shade)
+        d = ImageDraw.Draw(img)
+        for at in where:
+            draw_drone(d, at)
+    if t >= FLY0 - 1:
+        draw_hoop(d, True)
+    out = img.convert("RGB").resize((CW, CH), Image.LANCZOS)
+    if t > END:  # fade back to an empty room before the loop restarts
+        out = Image.blend(out, Image.new("RGB", out.size, BG), (t - END) / (TOTAL - END))
+    return out
+
+
+here = Path(__file__).parent
+frames, trail, shown, still = [], [], 0, None
+for n in range(int(TOTAL * FPS)):
+    t = n / FPS
+    i = min(FRAMES - 1, round(t * FPS))
+    while shown <= min(BUCKETS - 1, i * BUCKETS // FRAMES):
+        reveal(shown)
+        shown += 1
+    if n < FRAMES:
+        trail.append(P(*poses[n]))
+    frames.append(frame(t, trail))
+    if t <= END:
+        still = frames[-1]
+OUT = (1040, round(CH * 1040 / CW))
+frames = [f.resize(OUT, Image.LANCZOS) for f in frames]
+still = still.resize(OUT, Image.LANCZOS)
+times = [round((n + 1) * 1000 / FPS) - round(n * 1000 / FPS) for n in range(len(frames))]
+frames[0].save(here / "map.webp", save_all=True, append_images=frames[1:], duration=times, loop=0,
+               quality=72, method=4)
+still.save(here / "map.png", optimize=True)
+print(f"{OUT[0]}x{OUT[1]}px, {len(frames)} frames, {(here / 'map.webp').stat().st_size // 1024} KB")

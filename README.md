@@ -1,4 +1,7 @@
-<img src="assets/map.svg" width="100%" alt="Juan Kaplan. A simulated quadruped maps a room with LiDAR and the walls it finds spell the name; then three drones fly over the map, crossing a hoop in single file.">
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/map.png">
+  <img src="assets/map.webp" width="100%" alt="Juan Kaplan. A simulated quadruped maps a room with LiDAR and the walls it finds spell the name; then three drones fly over the map, crossing a hoop in single file.">
+</picture>
 
 I build robots and machine learning systems. I am based in Buenos Aires, at Universidad de San Andrés, where I co-founded [AIR Club UdeSA](https://github.com/AIRclub-UdeSA), the robotics and AI club.
 
