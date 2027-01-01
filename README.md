@@ -1,7 +1,11 @@
+# Juan Kaplan
+
+<p align="center">
 <picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="assets/map.png">
-  <img src="assets/map.webp" width="100%" alt="Juan Kaplan. A simulated quadruped maps a room with LiDAR and the walls it finds spell the name; then three drones fly over the map, crossing a hoop in single file.">
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/juan-kaplan/juan-kaplan/output/room.png">
+  <img src="https://raw.githubusercontent.com/juan-kaplan/juan-kaplan/output/room.webp" width="100%" alt="Juan Kaplan's room in isometric view: a desk with two monitors, one spelling his name, a four-legged robot walking, three small drones flying through a hoop, a mecanum-wheeled robot, and a window showing the current weather in Buenos Aires.">
 </picture>
+</p>
 
 I build robots and machine learning systems. I am based in Buenos Aires, at Universidad de San Andrés, where I co-founded [AIR Club UdeSA](https://github.com/AIRclub-UdeSA), the robotics and AI club.
 
