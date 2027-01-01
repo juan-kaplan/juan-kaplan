@@ -1,5 +1,3 @@
-# Juan Kaplan
-
 <p align="center">
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/juan-kaplan/juan-kaplan/output/room.png">
