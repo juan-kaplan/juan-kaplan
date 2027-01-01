@@ -1,0 +1,40 @@
+# Redraws the room with the current Buenos Aires weather and publishes it to the "output" branch.
+name: Redraw the room
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["room/**", ".github/workflows/room.yml"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: room
+  cancel-in-progress: true
+
+jobs:
+  draw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "pillow>=11,<13"
+      - run: mkdir out && python room/make_room.py --out out/room.webp
+      - name: Publish as a single commit, so the history does not grow
+        working-directory: out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q -b output
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add room.webp room.png
+          git commit -qm "Redraw the room"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" output
